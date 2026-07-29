@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import { toast } from 'sonner';
-import { CheckCircle2, Plus, Power, Trash2, Wifi } from 'lucide-react';
+import { CheckCircle2, Pencil, Plus, Power, Trash2, Wifi } from 'lucide-react';
 import { PageHeader } from '@/components/page-header';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
@@ -14,18 +14,28 @@ import { DataTable, type Column } from '@/components/ui/data-table';
 import { api, apiError } from '@/lib/api';
 import type { EvolutionServer } from '@/lib/types';
 
+type ServerForm = {
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  engine: 'node' | 'go';
+};
+
+const emptyForm = (): ServerForm => ({
+  name: '',
+  baseUrl: '',
+  apiKey: '',
+  engine: 'node',
+});
+
 export default function EvolutionServersPage() {
   const t = useTranslations('evolutionServers');
   const tc = useTranslations('common');
   const qc = useQueryClient();
 
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState<{
-    name: string;
-    baseUrl: string;
-    apiKey: string;
-    engine: 'node' | 'go';
-  }>({ name: '', baseUrl: '', apiKey: '', engine: 'node' });
+  const [editing, setEditing] = useState<EvolutionServer | null>(null);
+  const [form, setForm] = useState<ServerForm>(emptyForm());
 
   const servers = useQuery({
     queryKey: ['evolution-servers'],
@@ -37,10 +47,47 @@ export default function EvolutionServersPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['evolution-servers'] });
       setOpen(false);
-      setForm({ name: '', baseUrl: '', apiKey: '', engine: 'node' });
+      setForm(emptyForm());
+      toast.success(t('created'));
     },
     onError: (e) => toast.error(apiError(e).message),
   });
+
+  const updateMut = useMutation({
+    mutationFn: async () => {
+      if (!editing) return;
+      const body: Record<string, string> = {
+        name: form.name,
+        baseUrl: form.baseUrl,
+        engine: form.engine,
+      };
+      if (form.apiKey.trim()) body.apiKey = form.apiKey.trim();
+      return (await api.patch(`/evolution-servers/${editing.id}`, body)).data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['evolution-servers'] });
+      setEditing(null);
+      setForm(emptyForm());
+      toast.success(t('updated'));
+    },
+    onError: (e) => toast.error(apiError(e).message),
+  });
+
+  function openCreate() {
+    setEditing(null);
+    setForm(emptyForm());
+    setOpen(true);
+  }
+
+  function openEdit(s: EvolutionServer) {
+    setEditing(s);
+    setForm({
+      name: s.name,
+      baseUrl: s.baseUrl,
+      apiKey: '',
+      engine: s.engine,
+    });
+  }
 
   async function activate(s: EvolutionServer) {
     if (s.isActive) return;
@@ -56,8 +103,33 @@ export default function EvolutionServersPage() {
 
   async function test(id: string) {
     try {
-      const { data } = await api.post(`/evolution-servers/${id}/test`);
-      data.ok ? toast.success(t('reachable')) : toast.error(t('unreachable'));
+      const { data } = await api.post<{
+        ok: boolean;
+        healed?: boolean;
+        mismatch?: boolean;
+        declaredEngine?: string;
+        detectedEngine?: string | null;
+        engine?: string;
+      }>(`/evolution-servers/${id}/test`);
+      if (!data.ok) {
+        toast.error(t('unreachable'));
+        return;
+      }
+      if (data.healed || data.mismatch) {
+        toast.success(
+          t('healed', {
+            from: data.declaredEngine || '?',
+            to: data.engine || data.detectedEngine || '?',
+          }),
+        );
+        qc.invalidateQueries({ queryKey: ['evolution-servers'] });
+        return;
+      }
+      toast.success(
+        t('reachableWithEngine', {
+          engine: data.engine === 'go' ? 'evolution-go' : 'Evolution (Node)',
+        }),
+      );
     } catch (e) {
       toast.error(apiError(e).message);
     }
@@ -74,6 +146,13 @@ export default function EvolutionServersPage() {
   }
 
   const rows = servers.data || [];
+  const dialogOpen = open || !!editing;
+
+  function closeDialog() {
+    setOpen(false);
+    setEditing(null);
+    setForm(emptyForm());
+  }
 
   return (
     <div>
@@ -81,7 +160,7 @@ export default function EvolutionServersPage() {
         title={t('title')}
         subtitle={t('subtitle')}
         action={
-          <Button onClick={() => setOpen(true)}>
+          <Button onClick={openCreate}>
             <Plus className="h-4 w-4" /> {t('new')}
           </Button>
         }
@@ -144,6 +223,9 @@ export default function EvolutionServersPage() {
                     <Power className="h-4 w-4" /> {t('activate')}
                   </Button>
                 )}
+                <Button size="sm" variant="outline" onClick={() => openEdit(s)}>
+                  <Pencil className="h-4 w-4" /> {tc('edit')}
+                </Button>
                 <Button size="sm" variant="outline" onClick={() => test(s.id)}>
                   <Wifi className="h-4 w-4" /> {t('test')}
                 </Button>
@@ -161,7 +243,11 @@ export default function EvolutionServersPage() {
         ] as Column<EvolutionServer>[]}
       />
 
-      <Dialog open={open} onClose={() => setOpen(false)} title={t('create')}>
+      <Dialog
+        open={dialogOpen}
+        onClose={closeDialog}
+        title={editing ? t('edit') : t('create')}
+      >
         <div className="space-y-4">
           <Input
             label={tc('name')}
@@ -170,7 +256,7 @@ export default function EvolutionServersPage() {
           />
           <Input
             label={t('baseUrl')}
-            placeholder="https://evo.tu-dominio.com"
+            placeholder="https://api-ev.ohla.ai"
             value={form.baseUrl}
             onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
           />
@@ -186,21 +272,31 @@ export default function EvolutionServersPage() {
           <Input
             label={t('apiKey')}
             type="password"
-            hint={t('tokenHint')}
+            hint={editing ? t('tokenHintEdit') : t('tokenHint')}
             value={form.apiKey}
             onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
           />
           <div className="flex justify-end gap-2 pt-2">
-            <Button variant="outline" onClick={() => setOpen(false)}>
+            <Button variant="outline" onClick={closeDialog}>
               {tc('cancel')}
             </Button>
-            <Button
-              onClick={() => createMut.mutate()}
-              loading={createMut.isPending}
-              disabled={!form.name || !form.baseUrl || !form.apiKey}
-            >
-              {tc('create')}
-            </Button>
+            {editing ? (
+              <Button
+                onClick={() => updateMut.mutate()}
+                loading={updateMut.isPending}
+                disabled={!form.name || !form.baseUrl}
+              >
+                {tc('save')}
+              </Button>
+            ) : (
+              <Button
+                onClick={() => createMut.mutate()}
+                loading={createMut.isPending}
+                disabled={!form.name || !form.baseUrl || !form.apiKey}
+              >
+                {tc('create')}
+              </Button>
+            )}
           </div>
         </div>
       </Dialog>
